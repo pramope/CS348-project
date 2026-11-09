@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Closet Insights{% endblock %}
+
+{#
+  Expects:
+    categories, colors, brands, seasons = rows with id, name   (built from the DB)
+    filters = dict: start, end, category, color, brand, season (strings from request.args)
+    rows    = report rows: name, category, color, color_hex, brand, price, wears, last_worn, cost_per_wear
+    stats   = dict: matched, worn, pct_used, avg_cpw, never_worn
+#}
+
+{% macro dropdown(name, label, options) %}
+  <div>
+    <label for="{{ name }}">{{ label }}</label>
+    <select id="{{ name }}" name="{{ name }}">
+      <option value="">Any</option>
+      {% for o in options %}
+        <option value="{{ o.id }}" {{ 'selected' if filters[name] == o.id|string }}>{{ o.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+{% endmacro %}
+
+{% block content %}
+<section class="window">
+  <div class="window-bar">
+    <span>filters.exe</span>
+    <span class="window-dots"><span></span><span></span><span></span></span>
+  </div>
+  <div class="window-body">
+    <h2>closet insights ✧</h2>
+    <form method="get">
+      <div class="form-grid">
+        <div>
+          <label for="start">Worn from</label>
+          <input type="date" id="start" name="start" value="{{ filters.start }}">
+        </div>
+        <div>
+          <label for="end">Worn until</label>
+          <input type="date" id="end" name="end" value="{{ filters.end }}">
+        </div>
+        {{ dropdown('category', 'Category', categories) }}
+        {{ dropdown('color', 'Color', colors) }}
+        {{ dropdown('brand', 'Brand', brands) }}
+        {{ dropdown('season', 'Season', seasons) }}
+      </div>
+      <div class="actions">
+        <button class="btn" type="submit">run report ✦</button>
+        <a class="btn chrome" href="{{ url_for('report') }}">reset</a>
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="window">
+  <div class="window-bar">
+    <span>results.exe</span>
+    <span class="window-dots"><span></span><span></span><span></span></span>
+  </div>
+  <div class="window-body">
+    <div class="stats">
+      <div class="stat"><span class="value">{{ stats.matched }}</span><span class="label">items matched</span></div>
+      <div class="stat"><span class="value">{{ stats.worn }}</span><span class="label">worn at least once</span></div>
+      <div class="stat"><span class="value">{{ stats.pct_used }}%</span><span class="label">of closet used</span></div>
+      <div class="stat"><span class="value">{{ '$%.2f'|format(stats.avg_cpw) if stats.avg_cpw is not none else '—' }}</span><span class="label">avg cost / wear</span></div>
+      <div class="stat"><span class="value">{{ stats.never_worn }}</span><span class="label">never worn</span></div>
+    </div>
+
+    {% if rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Item</th><th>Category</th><th>Color</th><th>Brand</th>
+            <th class="num">Price</th><th class="num">Wears</th><th>Last worn</th><th class="num">Cost / wear</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in rows %}
+          <tr>
+            <td><span class="item-cell">
+              <span class="thumb" data-garment='{{ {"name": r.name, "category": r.category, "color_hex": r.color_hex} | tojson }}'></span>
+              {{ r.name }}
+            </span></td>
+            <td>{{ r.category }}</td>
+            <td><i class="swatch" style="background: {{ r.color_hex }}"></i> {{ r.color }}</td>
+            <td>{{ r.brand or '—' }}</td>
+            <td class="num">{{ '$%.2f'|format(r.price) if r.price is not none else '—' }}</td>
+            <td class="num"><span class="badge {{ 'zero' if r.wears == 0 }}">{{ r.wears }}</span></td>
+            <td>{{ r.last_worn or '—' }}</td>
+            <td class="num">{{ '$%.2f'|format(r.cost_per_wear) if r.cost_per_wear is not none else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">nothing matches those filters ✧</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

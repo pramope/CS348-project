@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}My Outfits{% endblock %}
+
+{#
+  Expects from app.py:
+    outfits = list of dicts, one per outfit:
+      {"id", "name", "occasion", "season", "rating",
+       "items": [{"name", "category", "color_hex", "image_url"}, ...]}
+    (convert sqlite3.Row objects with dict(row) so |tojson works)
+#}
+
+{% block content %}
+<section class="window">
+  <div class="window-bar">
+    <span>my_outfits.exe</span>
+    <span class="window-dots"><span></span><span></span><span></span></span>
+  </div>
+  <div class="window-body">
+    <h2>ur saved fits</h2>
+
+    <div class="gallery">
+      {% for o in outfits %}
+      <article class="fit-card">
+        <div class="mini-fit" data-items='{{ o["items"] | tojson }}'></div>
+        <div class="fit-info">
+          <div class="fit-name">{{ o.name }}</div>
+          <div class="tags">
+            <span class="tag dark">{{ o.occasion }}</span>
+            <span class="tag">{{ o.season }}</span>
+            <span class="tag">{{ o["items"] | length }} pieces</span>
+          </div>
+          <div class="stars">
+            {%- if o.rating -%}
+              {% for i in range(1, 6) %}{% if i <= o.rating %}★{% else %}<span class="off">★</span>{% endif %}{% endfor %}
+            {%- else -%}<span class="muted">not rated</span>{%- endif -%}
+          </div>
+          <div class="actions">
+            <a class="btn small" href="{{ url_for('edit_outfit', outfit_id=o.id) }}">edit</a>
+            <form class="inline" method="post" action="{{ url_for('delete_outfit', outfit_id=o.id) }}"
+                  onsubmit="return confirm('Delete {{ o.name }}? Its wear history will be deleted too.');">
+              <button class="btn dark small" type="submit">delete</button>
+            </form>
+          </div>
+        </div>
+      </article>
+      {% endfor %}
+
+      <a class="new-card" href="{{ url_for('new_outfit') }}">
+        <span class="plus">+</span>
+        make a new fit
+      </a>
+    </div>
+  </div>
+</section>
+
+<script>
+  // Lay each outfit's pieces out like a little mannequin.
+  document.querySelectorAll(".mini-fit").forEach(box => {
+    const items = JSON.parse(box.dataset.items);
+    const used = {};
+    items.forEach(it => {
+      let pos = (it.category || "").toLowerCase().replace(/s$/, "");
+      if (pos === "shoe") pos = "shoes";
+      if (!["top", "bottom", "shoes", "outerwear", "accessory"].includes(pos) || used[pos]) pos = "extra";
+      used[pos] = true;
+      const g = document.createElement("div");
+      g.className = "g " + pos;
+      g.innerHTML = garmentSVG(it);
+      box.appendChild(g);
+    });
+  });
+</script>
+{% endblock %}

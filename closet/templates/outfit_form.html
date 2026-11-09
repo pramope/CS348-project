@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if outfit else 'New' }} Outfit{% endblock %}
+
+{#
+  Expects from app.py:
+    outfit        = row (id, name, occasion_id, season_id, rating) or None for "new"
+    occasions     = rows with id, name     (SELECT id, name FROM Occasions ORDER BY name)
+    seasons       = rows with id, name     (SELECT id, name FROM Seasons ORDER BY name)
+    closet        = list of dicts, one per category, built from the DB:
+                    [{"id": 1, "name": "Top",
+                      "items": [{"id": 1, "name": "...", "category": "Top",
+                                 "color_hex": "#fff", "image_url": None}, ...]}, ...]
+    selected_ids  = list of item ids already in this outfit ([] for "new")
+
+  How it submits: every slot has a hidden <input name="item_ids">.
+  A slot set to "none" disables its input, so the browser doesn't send it.
+  In app.py read them with  request.form.getlist("item_ids")
+#}
+
+{% block content %}
+<form method="post" id="outfit-form">
+<section class="window">
+  <div class="window-bar">
+    <span>{{ 'edit_outfit.exe' if outfit else 'new_outfit.exe' }}</span>
+    <span class="window-dots"><span></span><span></span><span></span></span>
+  </div>
+  <div class="window-body">
+    <div class="actions" style="justify-content: space-between; margin-bottom: 8px;">
+      <h2 style="margin:0;">{{ 'restyle: ' ~ outfit.name if outfit else 'build a fit' }}</h2>
+      <button type="button" class="btn cheetah" id="shuffle">✦ shuffle ✦</button>
+    </div>
+
+    <div class="builder">
+      <div class="builder-col side" id="col-left"></div>
+      <div class="builder-col stage" id="col-center"></div>
+      <div class="builder-col side">
+        <div id="col-right"></div>
+        <div class="details-card">
+          <div>
+            <label class="field-label" for="name">Outfit name</label>
+            <input type="text" id="name" name="name" required maxlength="80"
+                   value="{{ outfit.name if outfit else '' }}" placeholder="e.g. Coffee date">
+          </div>
+          <div>
+            <label class="field-label" for="occasion_id">Occasion</label>
+            <select id="occasion_id" name="occasion_id" required>
+              {% for oc in occasions %}
+                <option value="{{ oc.id }}" {{ 'selected' if outfit and outfit.occasion_id == oc.id }}>{{ oc.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="season_id">Season</label>
+            <select id="season_id" name="season_id" required>
+              {% for s in seasons %}
+                <option value="{{ s.id }}" {{ 'selected' if outfit and outfit.season_id == s.id }}>{{ s.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="rating">Rating</label>
+            <select id="rating" name="rating">
+              <option value="">—</option>
+              {% for r in range(1, 6) %}
+                <option value="{{ r }}" {{ 'selected' if outfit and outfit.rating == r }}>{{ '★' * r }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="actions" style="margin-bottom:0;">
+            <button class="btn" type="submit">{{ 'save' if outfit else 'create' }} ✦</button>
+            <a class="btn chrome" href="{{ url_for('list_outfits') }}">cancel</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+</form>
+
+<script>
+  // Data comes from the database (see the comment at the top of this file).
+  const CLOSET   = {{ closet | tojson }};
+  const SELECTED = new Set({{ selected_ids | list | tojson }});
+  const IS_NEW   = {{ 'false' if outfit else 'true' }};
+
+  // Where each category goes. Categories not listed here go to the right column.
+  const PLACEMENT = {
+    top: "center", bottom: "center", shoes: "center",
+    outerwear: "left", accessory: "right",
+  };
+  const MAIN_PIECES = ["top", "bottom", "shoes"];   // a new fit starts with one of each
+
+  const slots = [];
+
+  function key(name) { return name.toLowerCase().replace(/s$/, "").replace("shoe", "shoes"); }
+
+  CLOSET.forEach(cat => {
+    const k = key(cat.name);
+    // options = every item in the category, plus "none"
+    const options = [...cat.items, null];
+    let index = options.findIndex(it => it && SELECTED.has(it.id));
+    if (index === -1) index = (IS_NEW && MAIN_PIECES.includes(k) && cat.items.length) ? 0 : options.length - 1;
+
+    const el = document.createElement("div");
+    el.className = "slot " + k;
+    el.innerHTML = `
+      <div class="slot-label">${cat.name}</div>
+      <button type="button" class="arrow prev" aria-label="previous ${cat.name}">◀</button>
+      <div class="slot-view"></div>
+      <button type="button" class="arrow next" aria-label="next ${cat.name}">▶</button>
+      <div class="slot-name"></div>
+      <input type="hidden" name="item_ids">`;
+
+    const col = PLACEMENT[k] || "right";
+    document.getElementById("col-" + col).appendChild(el);
+
+    const slot = { el, options, index };
+    el.querySelector(".prev").onclick = () => move(slot, -1);
+    el.querySelector(".next").onclick = () => move(slot, +1);
+    slots.push(slot);
+    draw(slot);
+  });
+
+  function move(slot, step) {
+    const n = slot.options.length;
+    slot.index = (slot.index + step + n) % n;
+    draw(slot);
+  }
+
+  function draw(slot) {
+    const item  = slot.options[slot.index];
+    const view  = slot.el.querySelector(".slot-view");
+    const label = slot.el.querySelector(".slot-name");
+    const input = slot.el.querySelector("input");
+    if (item) {
+      view.innerHTML = garmentSVG(item);
+      label.textContent = item.name;
+      input.value = item.id;
+      input.disabled = false;
+    } else {
+      view.innerHTML = '<span class="slot-none">— none —</span>';
+      label.textContent = "";
+      input.value = "";
+      input.disabled = true;          // disabled inputs are not submitted
+    }
+  }
+
+  document.getElementById("shuffle").onclick = () => {
+    slots.forEach(s => {
+      const k = [...s.el.classList][1];
+      const real = s.options.length - 1;          // last option is "none"
+      if (real === 0) return;
+      // main pieces always get an item; side pieces have a 50% chance of "none"
+      s.index = MAIN_PIECES.includes(k) || Math.random() < .5
+        ? Math.floor(Math.random() * real) : real;
+      draw(s);
+    });
+  };
+</script>
+{% endblock %}

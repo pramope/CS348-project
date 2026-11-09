@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local database (recreated from schema.sql by `python app.py` or `flask --app app init-db`)
+closet.db
+
+# Editors / OS
+.DS_Store
+Thumbs.db
