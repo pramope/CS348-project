@@ -18,6 +18,7 @@ Stage 3 concepts — where to look:
 """
 
 import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 
@@ -28,7 +29,8 @@ DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "closet.db"))
 SCHEMA_PATH = os.path.join(BASE_DIR, "schema.sql")
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-me")   # needed for flash()
+# Use SECRET_KEY if one is set; otherwise make a random one each time the app starts.
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 
 
 # ------------------------------------------------------------------

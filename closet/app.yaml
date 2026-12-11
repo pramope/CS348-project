@@ -1,4 +1,3 @@
-# Google App Engine (standard) config — only needed for the extra-credit cloud deploy.
 # Deploy from this folder with:  gcloud app deploy
 runtime: python312
 entrypoint: gunicorn -b :$PORT app:app
@@ -11,4 +10,3 @@ env_variables:
   # App Engine's disk is read-only except /tmp, so the database lives there.
   # It is re-created from schema.sql whenever the instance restarts.
   DB_PATH: /tmp/closet.db
-  SECRET_KEY: change-me-to-any-long-random-text
