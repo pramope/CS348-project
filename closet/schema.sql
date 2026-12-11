@@ -1,7 +1,7 @@
 -- Digital Closet - CS348 Stage 2 schema (SQLite)
 -- Run once:  sqlite3 closet.db < schema.sql
 -- NOTE: SQLite only enforces foreign keys if every connection runs
---       PRAGMA foreign_keys = ON;   (do this in your Flask get_db())
+--       PRAGMA foreign_keys = ON;   
 
 PRAGMA foreign_keys = ON;
 
