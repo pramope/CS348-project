@@ -2,27 +2,33 @@
 Digital Closet — CS348 Project (Flask + SQLite)
 
 Run:
-    pip install flask
+    pip install -r requirements.txt
     python app.py              # creates closet.db from schema.sql on first run
     open http://127.0.0.1:5000
 
 Requirement 1 (insert / update / delete):  Outfits  (+ OutfitItems junction table)
 Requirement 2 (filtered report):           Closet insights at /report
-All SQL uses ? / :name placeholders (prepared statements), never string formatting
-with user input.
+
+Stage 3 concepts — where to look:
+  SQL injection   every query uses ? / :name placeholders; identifiers come from whitelists
+                  (LOOKUP_TABLES, REPORT_FILTERS) and are never built from user input
+  Indexes         schema.sql "Indexes" section; run `python explain.py` to see them used
+  Transactions    transaction() below: BEGIN IMMEDIATE for writes, BEGIN DEFERRED for the report
+  Concurrency     Outfits.version + "WHERE id = ? AND version = ?" in edit_outfit (no lost updates)
 """
 
 import os
 import sqlite3
+from contextlib import contextmanager
 
 from flask import Flask, flash, g, redirect, render_template, request, url_for
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "closet.db")
+DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "closet.db"))
 SCHEMA_PATH = os.path.join(BASE_DIR, "schema.sql")
 
 app = Flask(__name__)
-app.secret_key = "dev-only-change-me"   # needed for flash() messages
+app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-me")   # needed for flash()
 
 
 # ------------------------------------------------------------------
@@ -31,9 +37,12 @@ app.secret_key = "dev-only-change-me"   # needed for flash() messages
 def get_db():
     """One connection per request, rows behave like dicts."""
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
+        # isolation_level=None -> Python does NOT open transactions behind our back;
+        # we start and end every transaction ourselves in transaction().
+        g.db = sqlite3.connect(DB_PATH, isolation_level=None, timeout=5)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")   # SQLite needs this on every connection
+        g.db.execute("PRAGMA busy_timeout = 5000") # wait up to 5 s for another writer
     return g.db
 
 
@@ -44,11 +53,38 @@ def close_db(_exc):
         db.close()
 
 
+@contextmanager
+def transaction(mode="IMMEDIATE"):
+    """
+    Run a block of SQL as ONE transaction: all of it commits, or none of it does.
+
+    mode="IMMEDIATE"  for writes: takes SQLite's write lock at BEGIN, so two users
+                      saving at the same moment are queued (busy_timeout) instead of
+                      both reading first and then failing when they try to write.
+    mode="DEFERRED"   for read-only work: in WAL mode the reader gets a consistent
+                      snapshot and never blocks (or is blocked by) a writer.
+
+    SQLite runs every transaction at the SERIALIZABLE isolation level.
+    """
+    db = get_db()
+    db.execute(f"BEGIN {mode}")        # mode is one of two constants, never user input
+    try:
+        yield db
+        db.execute("COMMIT")
+    except Exception:
+        db.execute("ROLLBACK")
+        raise
+
+
 def init_db():
-    """(Re)create all tables and load the seed data from schema.sql."""
-    with sqlite3.connect(DB_PATH) as conn:
-        with open(SCHEMA_PATH, encoding="utf-8") as f:
-            conn.executescript(f.read())
+    """(Re)create all tables, indexes and seed data from schema.sql."""
+    conn = sqlite3.connect(DB_PATH)
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
+        conn.executescript(f.read())
+    # WAL (write-ahead log): readers see a snapshot and don't wait for writers.
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.commit()
+    conn.close()
 
 
 @app.cli.command("init-db")
@@ -74,8 +110,9 @@ def get_closet():
     """All items grouped by category, for the visual outfit builder."""
     db = get_db()
     closet = []
-    for cat in db.execute("SELECT id, name FROM Categories ORDER BY id"):
+    for cat in db.execute("SELECT id, name FROM Categories ORDER BY id").fetchall():
         items = db.execute(
+            # uses idx_items_category_color (category_id is its first column)
             """
             SELECT i.id, i.name, c.name AS category, col.hex AS color_hex, i.image_url
             FROM Items i
@@ -101,6 +138,8 @@ def read_outfit_form():
     errors = []
     if not name:
         errors.append("Give your outfit a name.")
+    if len(name) > 80:
+        errors.append("Outfit names can be at most 80 characters.")
     if occasion_id is None or season_id is None:
         errors.append("Pick an occasion and a season.")
     if rating is not None and not 1 <= rating <= 5:
@@ -108,6 +147,10 @@ def read_outfit_form():
     if not item_ids:
         errors.append("Pick at least one piece.")
     return name, occasion_id, season_id, rating, item_ids, errors
+
+
+class StaleEdit(Exception):
+    """Someone else saved this outfit after you opened the edit page."""
 
 
 # ------------------------------------------------------------------
@@ -131,12 +174,13 @@ def list_outfits():
             JOIN Seasons s    ON s.id  = o.season_id
             ORDER BY o.name
             """
-        )
+        ).fetchall()
     ]
     for o in outfits:
         o["items"] = [
             dict(r)
             for r in db.execute(
+                # uses the OutfitItems primary key (outfit_id, item_id)
                 """
                 SELECT i.name, c.name AS category, col.hex AS color_hex, i.image_url
                 FROM OutfitItems oi
@@ -147,7 +191,7 @@ def list_outfits():
                 ORDER BY c.id
                 """,
                 (o["id"],),
-            )
+            ).fetchall()
         ]
     return render_template("outfits.html", outfits=outfits)
 
@@ -172,8 +216,7 @@ def new_outfit():
                 flash(e)
             return render_outfit_form(None, item_ids)
 
-        db = get_db()
-        with db:   # one transaction: commits if both inserts succeed, rolls back otherwise
+        with transaction() as db:   # both inserts commit together, or neither does
             cur = db.execute(
                 "INSERT INTO Outfits (name, occasion_id, season_id, rating) VALUES (?, ?, ?, ?)",
                 (name, occasion_id, season_id, rating),
@@ -199,37 +242,53 @@ def edit_outfit(outfit_id):
 
     if request.method == "POST":
         name, occasion_id, season_id, rating, item_ids, errors = read_outfit_form()
+        version = request.form.get("version", type=int)   # the version this user started editing
         if errors:
             for e in errors:
                 flash(e)
             return render_outfit_form(outfit, item_ids)
 
-        with db:   # update the outfit and replace its items atomically
-            db.execute(
-                "UPDATE Outfits SET name = ?, occasion_id = ?, season_id = ?, rating = ? WHERE id = ?",
-                (name, occasion_id, season_id, rating, outfit_id),
-            )
-            db.execute("DELETE FROM OutfitItems WHERE outfit_id = ?", (outfit_id,))
-            db.executemany(
-                "INSERT INTO OutfitItems (outfit_id, item_id) VALUES (?, ?)",
-                [(outfit_id, item_id) for item_id in item_ids],
-            )
+        try:
+            with transaction() as db:
+                # Optimistic concurrency control: only update if nobody saved since
+                # this user opened the page. If they did, version no longer matches,
+                # 0 rows change, and we roll back instead of silently overwriting.
+                cur = db.execute(
+                    """
+                    UPDATE Outfits
+                    SET name = ?, occasion_id = ?, season_id = ?, rating = ?, version = version + 1
+                    WHERE id = ? AND version = ?
+                    """,
+                    (name, occasion_id, season_id, rating, outfit_id, version),
+                )
+                if cur.rowcount == 0:
+                    raise StaleEdit()
+                db.execute("DELETE FROM OutfitItems WHERE outfit_id = ?", (outfit_id,))
+                db.executemany(
+                    "INSERT INTO OutfitItems (outfit_id, item_id) VALUES (?, ?)",
+                    [(outfit_id, item_id) for item_id in item_ids],
+                )
+        except StaleEdit:
+            flash("Someone else saved this outfit while you were editing. "
+                  "Here is the latest version — make your changes again.")
+            return redirect(url_for("edit_outfit", outfit_id=outfit_id))
+
         flash(f"Saved “{name}” ✦")
         return redirect(url_for("list_outfits"))
 
     selected = [r["item_id"] for r in db.execute(
-        "SELECT item_id FROM OutfitItems WHERE outfit_id = ?", (outfit_id,))]
+        "SELECT item_id FROM OutfitItems WHERE outfit_id = ?", (outfit_id,)).fetchall()]
     return render_outfit_form(outfit, selected)
 
 
 @app.route("/outfits/<int:outfit_id>/delete", methods=["POST"])
 def delete_outfit(outfit_id):
-    db = get_db()
-    row = db.execute("SELECT name FROM Outfits WHERE id = ?", (outfit_id,)).fetchone()
-    if row:
-        with db:
+    with transaction() as db:
+        row = db.execute("SELECT name FROM Outfits WHERE id = ?", (outfit_id,)).fetchone()
+        if row:
             # ON DELETE CASCADE also removes its OutfitItems and WearEvents rows
             db.execute("DELETE FROM Outfits WHERE id = ?", (outfit_id,))
+    if row:
         flash(f"Deleted “{row['name']}”")
     return redirect(url_for("list_outfits"))
 
@@ -237,40 +296,62 @@ def delete_outfit(outfit_id):
 # ------------------------------------------------------------------
 # Requirement 2: Closet insights report
 # ------------------------------------------------------------------
+# Filters the user can pick -> the column each one compares. Only these fixed
+# strings are ever put into the SQL text; the chosen VALUES are bound parameters.
+REPORT_FILTERS = {
+    "category": "i.category_id",
+    "color":    "i.color_id",
+    "brand":    "i.brand_id",
+    "season":   "i.season_id",
+}
+
 REPORT_SQL = """
 SELECT i.id, i.name, c.name AS category, col.name AS color, col.hex AS color_hex,
        b.name AS brand, i.price,
-       COUNT(w.id)                               AS wears,
-       MAX(w.date)                               AS last_worn,
+       COUNT(w.id)                                AS wears,
+       MAX(w.date)                                AS last_worn,
        ROUND(i.price / NULLIF(COUNT(w.id), 0), 2) AS cost_per_wear
 FROM Items i
 JOIN Categories c   ON c.id   = i.category_id
 JOIN Colors col     ON col.id = i.color_id
 LEFT JOIN Brands b  ON b.id   = i.brand_id
-LEFT JOIN OutfitItems oi ON oi.item_id  = i.id
-LEFT JOIN WearEvents w   ON w.outfit_id = oi.outfit_id
+LEFT JOIN OutfitItems oi ON oi.item_id  = i.id                  -- idx_outfititems_item
+LEFT JOIN WearEvents w   ON w.outfit_id = oi.outfit_id          -- idx_wearevents_outfit_date
                         AND w.date BETWEEN :start AND :end
-WHERE (:category IS NULL OR i.category_id = :category)
-  AND (:color    IS NULL OR i.color_id    = :color)
-  AND (:brand    IS NULL OR i.brand_id    = :brand)
-  AND (:season   IS NULL OR i.season_id   = :season)
+{where}
 GROUP BY i.id
 ORDER BY wears DESC, i.name
 """
 
 
+def build_report_query(filters):
+    """Return (sql, params). Only filters the user actually picked become conditions,
+    written as plain `column = :name` so SQLite can use the indexes on them."""
+    conditions = []
+    params = {
+        "start": filters["start"] or "0000-01-01",
+        "end": filters["end"] or "9999-12-31",
+    }
+    for key, column in REPORT_FILTERS.items():
+        value = filters[key]
+        if value.isdigit():                     # anything else ("Any", junk, attacks) is ignored
+            conditions.append(f"{column} = :{key}")
+            params[key] = int(value)
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    return REPORT_SQL.format(where=where), params
+
+
 @app.route("/report")
 def report():
     # Raw values go back into the form so the user's choices stay selected
-    filters = {k: request.args.get(k, "") for k in ("start", "end", "category", "color", "brand", "season")}
+    filters = {k: request.args.get(k, "") for k in ("start", "end", *REPORT_FILTERS)}
+    sql, params = build_report_query(filters)
 
-    # Parameters for the query: blank dropdown ("Any") -> NULL, which disables that filter
-    params = {k: (int(filters[k]) if filters[k].isdigit() else None)
-              for k in ("category", "color", "brand", "season")}
-    params["start"] = filters["start"] or "0000-01-01"
-    params["end"] = filters["end"] or "9999-12-31"
-
-    rows = get_db().execute(REPORT_SQL, params).fetchall()
+    # One read transaction: the dropdowns and the report rows all come from the
+    # same consistent snapshot, even if someone saves an outfit meanwhile.
+    with transaction("DEFERRED") as db:
+        rows = db.execute(sql, params).fetchall()
+        options = {t: get_options(t) for t in ("Categories", "Colors", "Brands", "Seasons")}
 
     worn = [r for r in rows if r["wears"] > 0]
     cpw = [r["cost_per_wear"] for r in worn if r["cost_per_wear"] is not None]
@@ -284,18 +365,20 @@ def report():
 
     return render_template(
         "report.html",
-        categories=get_options("Categories"),
-        colors=get_options("Colors"),
-        brands=get_options("Brands"),
-        seasons=get_options("Seasons"),
+        categories=options["Categories"],
+        colors=options["Colors"],
+        brands=options["Brands"],
+        seasons=options["Seasons"],
         filters=filters,
         rows=rows,
         stats=stats,
     )
 
 
+# Create the database on first start (also covers cloud deployments)
+if not os.path.exists(DB_PATH):
+    init_db()
+    print("Created closet.db with seed data")
+
 if __name__ == "__main__":
-    if not os.path.exists(DB_PATH):
-        init_db()
-        print("Created closet.db with seed data")
-    app.run(debug=True)
+    app.run(debug=True, port=int(os.environ.get("PORT", 5000)))

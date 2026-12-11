@@ -6,6 +6,8 @@ venv/
 
 # Local database (recreated from schema.sql by `python app.py` or `flask --app app init-db`)
 closet.db
+closet.db-wal
+closet.db-shm
 
 # Editors / OS
 .DS_Store

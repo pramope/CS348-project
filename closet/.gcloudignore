@@ -1,0 +1,9 @@
+.gcloudignore
+.git
+.gitignore
+.vscode/
+.venv/
+venv/
+__pycache__/
+*.pyc
+closet.db*

@@ -19,6 +19,10 @@
 
 {% block content %}
 <form method="post" id="outfit-form">
+{% if outfit %}
+  {# the version this page was loaded with; the UPDATE only succeeds if it still matches #}
+  <input type="hidden" name="version" value="{{ outfit.version }}">
+{% endif %}
 <section class="window">
   <div class="window-bar">
     <span>{{ 'edit_outfit.exe' if outfit else 'new_outfit.exe' }}</span>

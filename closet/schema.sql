@@ -62,7 +62,8 @@ CREATE TABLE Outfits (
     occasion_id  INTEGER NOT NULL REFERENCES Occasions(id),
     season_id    INTEGER NOT NULL REFERENCES Seasons(id),
     rating       INTEGER CHECK (rating BETWEEN 1 AND 5),
-    created_date TEXT    NOT NULL DEFAULT (date('now'))
+    created_date TEXT    NOT NULL DEFAULT (date('now')),
+    version      INTEGER NOT NULL DEFAULT 1   -- bumped on every edit (optimistic concurrency control)
 );
 
 -- Junction table: which items are in which outfit (like MeetingOrganizers)
@@ -80,6 +81,28 @@ CREATE TABLE WearEvents (
     weather   TEXT,
     notes     TEXT
 );
+
+-- ======================= Indexes (Stage 3) =======================
+-- Primary keys are indexed automatically. In particular the OutfitItems primary key
+-- (outfit_id, item_id) already serves "all items in outfit X" lookups
+-- (my-outfits gallery, edit page, deleting an outfit's items).
+
+-- 1. Items by category (+ color).
+--    get_closet():   SELECT ... FROM Items WHERE category_id = ?           (outfit builder)
+--    report():       WHERE i.category_id = ? [AND i.color_id = ?]           (closet insights filters)
+CREATE INDEX idx_items_category_color ON Items(category_id, color_id);
+
+-- 2. OutfitItems by item. The primary key starts with outfit_id, so it can't find
+--    "which outfits contain item X". The report needs exactly that for every item:
+--    report():       LEFT JOIN OutfitItems oi ON oi.item_id = i.id
+CREATE INDEX idx_outfititems_item ON OutfitItems(item_id);
+
+-- 3. WearEvents by outfit, then date. One index lookup finds an outfit's wears AND
+--    range-scans only the ones inside the chosen dates:
+--    report():       LEFT JOIN WearEvents w ON w.outfit_id = oi.outfit_id
+--                                          AND w.date BETWEEN :start AND :end
+--    Also used by ON DELETE CASCADE when an outfit is deleted.
+CREATE INDEX idx_wearevents_outfit_date ON WearEvents(outfit_id, date);
 
 -- ======================= Seed data =======================
 INSERT INTO Categories (name) VALUES ('Top'),('Bottom'),('Shoes'),('Outerwear'),('Accessory');
