@@ -2,6 +2,8 @@
 
 A database-backed web app for building outfits from the clothes you own and finding out which ones you actually wear. Built with Flask and SQLite.
 
+**Live demo:** https://digital-closet-paula.uc.r.appspot.com
+
 ![Outfit builder](docs/outfit-builder.png)
 
 ## Features
